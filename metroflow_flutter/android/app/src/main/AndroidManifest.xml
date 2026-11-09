@@ -1,0 +1,130 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.CAMERA"/>
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+    <!-- Calling media stack: Bluetooth mic/speaker routing (Android 12+)
+         and keep-screen-on while a call room is open. -->
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
+    <uses-permission android:name="android.permission.WAKE_LOCK"/>
+    <!-- Background audio during calls (secondary provider docs): a
+         microphone/camera foreground service may be started mid-call. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA"/>
+    <!-- Android 14+ (API 34): MediaProjection screen capture MUST run inside
+         a foreground service with type mediaProjection — without this
+         permission getDisplayMedia throws SecurityException on launch. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
+    <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
+    <uses-permission android:name="android.permission.USE_FINGERPRINT"/>
+    <!-- Push notifications: Android 13+ runtime prompt (POST_NOTIFICATIONS),
+         full-screen incoming-call alerts and the ringing haptics. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT"/>
+    <uses-permission android:name="android.permission.VIBRATE"/>
+    <application
+        android:label="Metricorex"
+        android:name="${applicationName}"
+        android:icon="@mipmap/ic_launcher">
+        <!-- FCM: when a push carries an FCM notification block (e.g. legacy
+             server-key path or console-sent campaigns), the OS tray must post
+             it into our app channel (default sound/importance) instead of the
+             silent "Miscellaneous" channel. App-generated local notifications
+             always set their own channel. -->
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_channel_id"
+            android:value="general-v3" />
+        <!-- FCM system-tray notifications (notification-block pushes posted by
+             the OS while the app is backgrounded/killed) MUST use the Metricorex
+             white silhouette — without these meta-data entries Android falls
+             back to the system default robot icon. Same drawable the app's own
+             local notifications use (AndroidInitializationSettings). -->
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_icon"
+            android:resource="@drawable/ic_notification" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_color"
+            android:resource="@color/notification_accent" />
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:taskAffinity=""
+            android:theme="@style/LaunchTheme"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
+            android:hardwareAccelerated="true"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:windowSoftInputMode="adjustResize">
+            <!-- Specifies an Android theme to apply to this Activity as soon as
+                 the Android process has started. This theme is visible to the user
+                 while the Flutter UI initializes. After that, this theme continues
+                 to determine the Window background behind the Flutter UI. -->
+            <meta-data
+              android:name="io.flutter.embedding.android.NormalTheme"
+              android:resource="@style/NormalTheme"
+              />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+            <!-- Custom scheme deep links: metricorex://meetings/<code> (meeting
+                 link interstitial "Open in the app" button) and future routes.
+                 Custom schemes need no domain verification, unlike App Links. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="metricorex"/>
+            </intent-filter>
+            <!-- Dedicated app-to-app scheme used by the Personal app's
+                 "Open the Business app" CTA (metricorexbiz://home). A
+                 distinct scheme avoids the OS chooser when BOTH apps claim
+                 the shared "metricorex" scheme. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="metricorexbiz"/>
+            </intent-filter>
+            <!-- HTTPS App Links (https://app.metricorex.com/meetings/<code>).
+                 WHY: WebView-based browsers (WhatsApp/Telegram/Instagram in-app
+                 browsers, some OEM browsers) BLOCK intent:// and custom-scheme
+                 navigations — the tab navigates to a literal "intent://..." or
+                 "metricorex://..." URL and the user sees the browser's
+                 "page not found". Universal https links ALWAYS resolve: with a
+                 verified assetlinks.json the app opens directly; without
+                 verification Chrome shows the standard open-with chooser.
+             -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="https"/>
+                <data android:host="app.metricorex.com"/>
+                <data android:pathPrefix="/meetings"/>
+                <data android:pathPrefix="/calls"/>
+                <data android:pathPrefix="/chat"/>
+                <data android:pathPrefix="/refer"/>
+                <data android:pathPrefix="/r"/>
+            </intent-filter>
+        </activity>
+        <!-- Don't delete the meta-data below.
+             This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
+        <meta-data
+            android:name="flutterEmbedding"
+            android:value="2" />
+    </application>
+    <!-- Required to query activities that can process text, see:
+         https://developer.android.com/training/package-visibility and
+         https://developer.android.com/reference/android/content/Intent#ACTION_PROCESS_TEXT.
+
+         In particular, this is used by the Flutter engine in io.flutter.plugin.text.ProcessTextPlugin. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.PROCESS_TEXT"/>
+            <data android:mimeType="text/plain"/>
+        </intent>
+    </queries>
+</manifest>

@@ -1,0 +1,139 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+        <key>CADisableMinimumFrameDurationOnPhone</key>
+        <true/>
+        <key>CFBundleDevelopmentRegion</key>
+        <string>$(DEVELOPMENT_LANGUAGE)</string>
+        <key>CFBundleDisplayName</key>
+        <string>Metricorex</string>
+        <key>CFBundleExecutable</key>
+        <string>$(EXECUTABLE_NAME)</string>
+        <key>CFBundleIdentifier</key>
+        <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+        <key>CFBundleInfoDictionaryVersion</key>
+        <string>6.0</string>
+        <key>CFBundleName</key>
+        <string>Metricorex</string>
+        <!-- Google Sign-In (google_sign_in plugin, iOS):
+             GIDClientID is the OAuth *iOS-type* client ID, injected via the
+             build setting GOOGLE_IOS_CLIENT_ID (ios/Flutter/GoogleSignIn.xcconfig,
+             overridable through the GOOGLE_IOS_CLIENT_ID CI secret). The
+             CFBundleURLTypes scheme is that client ID REVERSED
+             (GOOGLE_IOS_URL_SCHEME). Google BLOCKS custom-scheme redirects
+             for WEB-type clients (Error 400: "Custom scheme URIs are not
+             allowed for 'WEB' client type") — the WEB client ID stays as
+             serverClientId in lib/services/google_auth_service.dart.
+             Missing either key makes the plugin raise a native NSException
+             on sign-in (hard crash — cannot be caught from Dart). -->
+        <key>GIDClientID</key>
+        <string>$(GOOGLE_IOS_CLIENT_ID)</string>
+        <!-- Belt-and-braces: the WEB client as the server client. ID tokens
+             minted against the WEB client are what the backend verifies;
+             native iOS tokens (aud = iOS client) are ALSO accepted server-side
+             (audience allowlist in metroflow-backend googleAuth.ts). -->
+        <key>GIDServerClientID</key>
+        <string>$(GOOGLE_WEB_CLIENT_ID)</string>
+        <key>CFBundleURLTypes</key>
+        <array>
+                <dict>
+                        <key>CFBundleTypeRole</key>
+                        <string>Editor</string>
+                        <key>CFBundleURLSchemes</key>
+                        <array>
+                                <string>$(GOOGLE_IOS_URL_SCHEME)</string>
+                                <!-- metricorex:// deep links (meeting link
+                                     interstitial "Open in the app" button) -->
+                                <string>metricorex</string>
+                                <!-- Dedicated app-to-app scheme used by the
+                                     Personal app's "Open the Business app"
+                                     CTA (metricorexbiz://home). -->
+                                <string>metricorexbiz</string>
+                        </array>
+                </dict>
+        </array>
+        <key>CFBundlePackageType</key>
+        <string>APPL</string>
+        <key>CFBundleShortVersionString</key>
+        <string>$(FLUTTER_BUILD_NAME)</string>
+        <key>CFBundleSignature</key>
+        <string>????</string>
+        <key>CFBundleVersion</key>
+        <string>$(FLUTTER_BUILD_NUMBER)</string>
+        <key>LSRequiresIPhoneOS</key>
+        <true/>
+        <!-- Let the Firebase iOS SDK swizzle APNs registration so
+             firebase_messaging receives the device/APNs token automatically. -->
+        <key>FirebaseAppDelegateProxyEnabled</key>
+        <true/>
+        <!-- Answers the App Store export-compliance question for builds that
+             only use standard/HTTPS encryption — avoids a manual TestFlight step. -->
+        <key>ITSAppUsesNonExemptEncryption</key>
+        <false/>
+        <key>UIApplicationSceneManifest</key>
+        <dict>
+                <key>UIApplicationSupportsMultipleScenes</key>
+                <false/>
+                <key>UISceneConfigurations</key>
+                <dict>
+                        <key>UIWindowSceneSessionRoleApplication</key>
+                        <array>
+                                <dict>
+                                        <key>UISceneClassName</key>
+                                        <string>UIWindowScene</string>
+                                        <key>UISceneConfigurationName</key>
+                                        <string>flutter</string>
+                                        <key>UISceneDelegateClassName</key>
+                                        <string>$(PRODUCT_MODULE_NAME).SceneDelegate</string>
+                                        <key>UISceneStoryboardFile</key>
+                                        <string>Main</string>
+                                </dict>
+                        </array>
+                </dict>
+        </dict>
+        <key>UIApplicationSupportsIndirectInputEvents</key>
+        <true/>
+        <key>NSFaceIDUsageDescription</key>
+        <string>Metricorex uses Face ID to let you sign in securely.</string>
+        <key>NSCameraUsageDescription</key>
+        <string>Metricorex uses the camera for video calls and meetings.</string>
+        <key>NSMicrophoneUsageDescription</key>
+        <string>Metricorex uses the microphone for audio calls, video calls, and meetings.</string>
+        <key>NSSpeechRecognitionUsageDescription</key>
+        <string>Metricorex uses on-device speech recognition to generate live captions during calls and meetings.</string>
+        <key>NSPhotoLibraryUsageDescription</key>
+        <string>Metricorex uses your photo library for avatars and chat attachments.</string>
+        <key>NSPhotoLibraryAddUsageDescription</key>
+        <string>Metricorex saves shared media to your photo library.</string>
+        <key>UIBackgroundModes</key>
+        <array>
+                <string>remote-notification</string>
+                <!-- voip: lets PushKit wake the app for incoming calls so a
+                     mobile-to-mobile call can ring while the app is
+                     backgrounded or terminated (paired with CallKit in a
+                     later step). Harmless without PushKit registered. -->
+                <string>voip</string>
+                <!-- audio: keeps an ACTIVE call's audio running when the app
+                     is backgrounded mid-conversation. -->
+                <string>audio</string>
+        </array>
+        <key>UILaunchStoryboardName</key>
+        <string>LaunchScreen</string>
+        <key>UIMainStoryboardFile</key>
+        <string>Main</string>
+        <key>UISupportedInterfaceOrientations</key>
+        <array>
+                <string>UIInterfaceOrientationPortrait</string>
+                <string>UIInterfaceOrientationLandscapeLeft</string>
+                <string>UIInterfaceOrientationLandscapeRight</string>
+        </array>
+        <key>UISupportedInterfaceOrientations~ipad</key>
+        <array>
+                <string>UIInterfaceOrientationPortrait</string>
+                <string>UIInterfaceOrientationPortraitUpsideDown</string>
+                <string>UIInterfaceOrientationLandscapeLeft</string>
+                <string>UIInterfaceOrientationLandscapeRight</string>
+        </array>
+</dict>
+</plist>
