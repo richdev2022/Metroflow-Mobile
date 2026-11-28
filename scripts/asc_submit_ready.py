@@ -316,6 +316,23 @@ def _local_shot_files(dims):
     return [os.path.join(d, f) for f in sorted(os.listdir(d)) if f.lower().endswith(".png")]
 
 
+def _existing_shot_dims(existing):
+    """Pixel size Apple already accepted for this set.
+
+    Apple renames the display-type ids over time (the 6.9" set now arrives as
+    APP_IPHONE_DUO, not APP_IPHONE_69), so a hardcoded name→size table goes
+    stale silently. The screenshots already in the set were validated by Apple
+    on upload, so their `imageAsset` width/height is the authoritative target
+    size for that set — use it to pick which local folder feeds it.
+    """
+    for shot in existing:
+        ia = (shot.get("attributes") or {}).get("imageAsset") or {}
+        w, h = ia.get("width"), ia.get("height")
+        if w and h:
+            return (int(w), int(h))
+    return None
+
+
 def _upload_one(sid, display_type, idx, data):
     body = {"data": {"type": "appScreenshots",
                      "attributes": {"fileName": f"{display_type}-{idx}.png", "fileSize": len(data)},
@@ -367,16 +384,24 @@ def step_screenshots(loc_id):
     for s in sets:
         sid = s["id"]
         display_type = s["attributes"].get("screenshotDisplayType")
-        dims = DISPLAY_DIMS.get(display_type)
-        if not dims:
-            print(f"  set {display_type}: unknown display type - leaving untouched")
-            continue
 
-        # MONEY... rather METADATA SAFETY: replace, don't skip. The previous
-        # build shipped SPLASH-SCREEN shots here (Guideline 2.3.3) — leaving a
-        # COMPLETE set in place would keep showing them to App Review.
+        # Fetch what Apple already holds BEFORE deciding the target size: when
+        # the display-type id is one we don't recognise (Apple renames them —
+        # the 6.9" set now arrives as APP_IPHONE_DUO), size the set from the
+        # shots Apple already validated instead of skipping it. Skipping was
+        # exactly what left the splash-screen 6.9" shots (Guideline 2.3.3) in
+        # place because APP_IPHONE_DUO wasn't in DISPLAY_DIMS.
         st, b = call("GET", f"appScreenshotSets/{sid}/appScreenshots")
         existing = b.get("data", []) if ok(st) else []
+
+        dims = DISPLAY_DIMS.get(display_type) or _existing_shot_dims(existing)
+        if not dims:
+            print(f"  set {display_type}: unknown display type and no existing shots - leaving untouched")
+            continue
+
+        # METADATA SAFETY: replace, don't skip. The previous build shipped
+        # SPLASH-SCREEN shots here (Guideline 2.3.3) — leaving a COMPLETE set
+        # in place would keep showing them to App Review.
         for shot in existing:
             dst, _ = call("DELETE", f"appScreenshots/{shot['id']}")
             print(f"    removed stale screenshot {shot['id']} ({'ok' if ok(dst) else dst})")
