@@ -515,6 +515,43 @@ def step_screenshots(loc_id):
                 print(f"    removed stale screenshot {oid} ({'ok' if ok(dst) else dst})")
 
 
+# ----------------------------------------------------- review submission ----
+
+def step_clear_submission():
+    """Cancel any open review submission so a fresh submit can proceed.
+
+    Apple rejects `deliver --submit_for_review` with "A review submission is
+    already in progress" when a previous submission is still open. That is
+    what happens here: an earlier attempt (the one that aborted on the legacy
+    `--price_tier` call) left a reviewSubmission dangling in
+    READY_FOR_REVIEW, so every later submit is refused. Cancelling it frees
+    the app to be submitted again with the current build.
+    """
+    print("--- clear any in-progress review submission")
+    st, b = call("GET", f"apps/{APP_ID}/reviewSubmissions",
+                 **{"filter[state]": "READY_FOR_REVIEW,WAITING_FOR_REVIEW,"
+                                      "IN_REVIEW,UNRESOLVED_ISSUES,CANCELING",
+                    "limit": 20})
+    subs = b.get("data", []) if ok(st) else []
+    if not subs:
+        print("no in-progress review submission")
+        return
+    for s in subs:
+        sid = s["id"]
+        state = (s.get("attributes") or {}).get("state")
+        st, _ = call("PATCH", f"reviewSubmissions/{sid}",
+                     {"data": {"type": "reviewSubmissions", "id": sid,
+                               "attributes": {"canceled": True}}})
+        if ok(st):
+            print(f"review submission {sid} ({state}): cancelled")
+            continue
+        # Some states are not cancellable; removing the submission outright
+        # also clears the "already in progress" blocker.
+        dst, _ = call("DELETE", f"reviewSubmissions/{sid}")
+        print(f"review submission {sid} ({state}): "
+              f"{'deleted' if ok(dst) else 'COULD NOT CLEAR - cancel/remove it in App Store Connect'}")
+
+
 def main():
     global TOKEN
     key = json.load(open(sys.argv[1]))
@@ -527,6 +564,7 @@ def main():
     step_pricing()
     step_privacy()
     step_screenshots(loc_id)
+    step_clear_submission()
     print("\nSUBMISSION READINESS PASS COMPLETE — run the submission step next to see Apple's updated blocker list")
 
 
