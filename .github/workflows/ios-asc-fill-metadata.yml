@@ -212,7 +212,12 @@ jobs:
 
       # Ground truth for ASC resource names: dump the endpoint paths the
       # installed spaceship gem uses (Apple's docs drift; the gem is current).
+      # PURELY DIAGNOSTIC — fastlane/spaceship is not installed until the
+      # (conditional) submission step, so `require 'spaceship'` fails here on
+      # every run that is not submitting. continue-on-error keeps this from
+      # aborting the job BEFORE the screenshot/metadata upload step runs.
       - name: Dump spaceship ASC resource paths
+        continue-on-error: true
         run: |
           ruby - <<'RB'
           require 'spaceship'
