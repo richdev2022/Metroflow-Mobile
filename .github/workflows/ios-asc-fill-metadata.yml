@@ -272,6 +272,13 @@ jobs:
       # Same deliver invocation as store-production-release.yml: no binary
       # upload (TestFlight build already processed + attached), no metadata
       # or screenshot upload, IDFA declared as NOT used.
+      #
+      # NOTE: no `--price_tier` here. That flag makes fastlane PATCH `apps`
+      # with the legacy `prices` relationship, which Apple's current API
+      # rejects ("prices is not a relationship on the resource 'apps'") and
+      # which aborts the whole submission. The FREE price schedule is created
+      # instead by asc_submit_ready.py's step_pricing() via the current
+      # appPriceSchedules API.
       - name: Submit latest TestFlight build for App Store review
         if: success() && steps.submitflag.outputs.submit == 'true'
         env:
@@ -284,7 +291,6 @@ jobs:
             --skip_binary_upload \
             --skip_metadata \
             --skip_screenshots \
-            --price_tier 0 \
             --run_precheck_before_submit false \
             --submission_information '{"add_id_info_uses_idfa": false}' \
             --automatic_release \

@@ -218,15 +218,49 @@ def step_review_detail():
 # --------------------------------------------------------------- pricing ----
 
 def step_pricing():
-    print("--- pricing (FREE, app compound-document PATCH per spaceship patch_app)")
+    """Ensure the app has a price schedule (FREE) via the CURRENT pricing API.
+
+    The old 'app compound document' PATCH of `apps.prices` was removed from
+    the API (it now returns "prices is not a relationship on the resource
+    'apps'"), which is why `fastlane deliver --price_tier 0` also crashes at
+    submission. An app cannot be submitted for review without a price, so we
+    create the AppPriceSchedule directly: base territory USA, one manual price
+    equal to the FREE appPricePoint.
+    """
+    print("--- price schedule (FREE)")
+    st, b = call("GET", f"apps/{APP_ID}/appPriceSchedule")
+    if ok(st) and b.get("data"):
+        print("price schedule already present")
+        return
+
+    # The FREE price point id is opaque; look it up in the base territory.
+    st, b = call("GET", f"apps/{APP_ID}/appPricePoints",
+                 **{"filter[territory]": "USA", "limit": 200})
+    pts = b.get("data", []) if ok(st) else []
+    free = None
+    for p in pts:
+        if str((p.get("attributes") or {}).get("customerPrice")) in ("0.00", "0", "0.0"):
+            free = p
+            break
+    if not free and pts:
+        free = min(pts, key=lambda p: float((p.get("attributes") or {}).get("customerPrice") or 1e9))
+    if not free:
+        print("no appPricePoints returned - set Pricing to FREE manually in App Store Connect")
+        return
+
     body = {
-        "data": {"type": "apps", "id": APP_ID,
-                 "relationships": {"prices": {"data": [{"type": "appPrices", "id": "${price1}"}]}}},
-        "included": [{"type": "appPrices", "id": "${price1}",
-                      "relationships": {"app": {"data": {"type": "apps", "id": APP_ID}},
-                                        "priceTier": {"data": {"type": "appPriceTiers", "id": "0"}}}}]}
-    st, b = call("PATCH", f"apps/{APP_ID}", body)
-    print("PRICING SET (tier 0)" if ok(st) else "pricing PATCH FAILED — deliver --price_tier 0 fallback at submission")
+        "data": {"type": "appPriceSchedules",
+                 "relationships": {
+                     "app": {"data": {"type": "apps", "id": APP_ID}},
+                     "baseTerritory": {"data": {"type": "territories", "id": "USA"}},
+                     "manualPrices": {"data": [{"type": "appPrices", "id": "${price-0}"}]}}},
+        "included": [{"type": "appPrices", "id": "${price-0}",
+                      "relationships": {"appPricePoint": {
+                          "data": {"type": "appPricePoints", "id": free["id"]}}}}],
+    }
+    st, b = call("POST", "appPriceSchedules", body)
+    print("price schedule SET (FREE)" if ok(st)
+          else "price schedule FAILED - set Pricing to FREE manually in App Store Connect")
 
 
 # --------------------------------------------------------------- privacy ----
@@ -333,6 +367,56 @@ def _existing_shot_dims(existing):
     return None
 
 
+def _aspect(dims):
+    w, h = dims
+    return (w / h) if h else 0.0
+
+
+def _tall_iphone(dims):
+    """True for the ~0.46-aspect tall-iPhone sizes we can fill by scaling.
+
+    Every current tall-iPhone screenshot size shares ~the same aspect ratio
+    (6.9" 1320x2868, 6.7" 1290x2796, 6.3" 1179x2556 / 1206x2622), so a real
+    capture can be scaled to any of them with no visible distortion. iPad
+    (~0.75) and iPhone Duo (~0.70) are different shapes, handled separately.
+    """
+    return 0.44 <= _aspect(dims) <= 0.49
+
+
+def _ipad_size(dims):
+    """True for the ~0.75-aspect iPad sizes (used for generated fallbacks)."""
+    return 0.72 <= _aspect(dims) <= 0.78
+
+
+def _real_shot_files_for(dims, tmpdir, display_type):
+    """Real screenshots sized exactly for `dims`.
+
+    Uses a same-size local folder directly when present; otherwise scales the
+    highest-resolution tall-iPhone capture set to `dims` (the aspect is shared,
+    so there is no distortion). Returns the file list plus a short note.
+    """
+    exact = _local_shot_files(dims)
+    if exact:
+        return exact, "as-is"
+    if not _tall_iphone(dims):
+        return [], ""
+    src = None
+    for size in sorted(LOCAL_SHOT_DIRS, key=lambda s: s[0] * s[1], reverse=True):
+        files = _local_shot_files(size)
+        if files:
+            src = (size, files)
+            break
+    if not src:
+        return [], ""
+    from PIL import Image
+    out = []
+    for idx, p in enumerate(src[1]):
+        dst = os.path.join(tmpdir, f"{display_type}-{dims[0]}x{dims[1]}-{idx}.png")
+        Image.open(p).convert("RGB").resize(dims, Image.LANCZOS).save(dst, "PNG")
+        out.append(dst)
+    return out, f"scaled from {src[0][0]}x{src[0][1]}"
+
+
 def _upload_one(sid, display_type, idx, data):
     body = {"data": {"type": "appScreenshots",
                      "attributes": {"fileName": f"{display_type}-{idx}.png", "fileSize": len(data)},
@@ -341,7 +425,7 @@ def _upload_one(sid, display_type, idx, data):
     st, b = call("POST", "appScreenshots", body)
     if not ok(st):
         print(f"    reservation FAILED {display_type} #{idx} ({st})")
-        return
+        return False
     shot = b["data"]
     ops = (shot.get("attributes") or {}).get("uploadOperations") or []
     upload_ok = True
@@ -358,16 +442,18 @@ def _upload_one(sid, display_type, idx, data):
         except Exception as e:
             print(f"    binary upload failed: {e}")
             upload_ok = False
-    if upload_ok:
-        md5 = hashlib.md5(data).hexdigest()
-        st2, _ = call("PATCH", f"{shot['type']}/{shot['id']}",
-                      {"data": {"type": shot["type"], "id": shot["id"],
-                                "attributes": {"uploaded": True, "sourceFileChecksum": md5}}})
-        print(f"    uploaded {display_type} #{idx}: {'OK' if ok(st2) else 'commit failed'}")
+    if not upload_ok:
+        return False
+    md5 = hashlib.md5(data).hexdigest()
+    st2, _ = call("PATCH", f"{shot['type']}/{shot['id']}",
+                  {"data": {"type": shot["type"], "id": shot["id"],
+                            "attributes": {"uploaded": True, "sourceFileChecksum": md5}}})
+    print(f"    uploaded {display_type} #{idx}: {'OK' if ok(st2) else 'commit failed'}")
+    return ok(st2)
 
 
 def step_screenshots(loc_id):
-    print("--- screenshots (REAL device shots preferred, generated fallback; stale sets replaced)")
+    print("--- screenshots (real shots scaled to each set's size; stale shots replaced after upload)")
     try:
         import PIL  # noqa
     except ImportError:
@@ -387,36 +473,46 @@ def step_screenshots(loc_id):
 
         # Fetch what Apple already holds BEFORE deciding the target size: when
         # the display-type id is one we don't recognise (Apple renames them —
-        # the 6.9" set now arrives as APP_IPHONE_DUO), size the set from the
-        # shots Apple already validated instead of skipping it. Skipping was
-        # exactly what left the splash-screen 6.9" shots (Guideline 2.3.3) in
-        # place because APP_IPHONE_DUO wasn't in DISPLAY_DIMS.
+        # e.g. the 6.3" set is APP_IPHONE_61, iPhone Duo is APP_IPHONE_DUO),
+        # size the set from the shots Apple already validated instead of
+        # skipping it.
         st, b = call("GET", f"appScreenshotSets/{sid}/appScreenshots")
         existing = b.get("data", []) if ok(st) else []
+        old_ids = [sh["id"] for sh in existing]
 
         dims = DISPLAY_DIMS.get(display_type) or _existing_shot_dims(existing)
         if not dims:
             print(f"  set {display_type}: unknown display type and no existing shots - leaving untouched")
             continue
 
-        # METADATA SAFETY: replace, don't skip. The previous build shipped
-        # SPLASH-SCREEN shots here (Guideline 2.3.3) — leaving a COMPLETE set
-        # in place would keep showing them to App Review.
-        for shot in existing:
-            dst, _ = call("DELETE", f"appScreenshots/{shot['id']}")
-            print(f"    removed stale screenshot {shot['id']} ({'ok' if ok(dst) else dst})")
-
-        local = _local_shot_files(dims)
+        local, note = _real_shot_files_for(dims, tmpdir, display_type)
+        uploaded = 0
         if local:
-            print(f"  set {display_type}: uploading {len(local)} real screenshot(s)")
+            print(f"  set {display_type} ({dims[0]}x{dims[1]}): uploading {len(local)} real screenshot(s) {note}".rstrip())
             for idx, p in enumerate(local):
-                _upload_one(sid, display_type, idx, open(p, "rb").read())
-        else:
+                if _upload_one(sid, display_type, idx, open(p, "rb").read()):
+                    uploaded += 1
+        elif _ipad_size(dims):
             w, h = dims
             png = os.path.join(tmpdir, f"{display_type}.png")
             make_screenshot(png, w, h, "Banking, meetings, calls and chat", "Run your business from your pocket")
-            print(f"  set {display_type}: no local shots for {dims} - uploaded 1 generated image")
-            _upload_one(sid, display_type, 0, open(png, "rb").read())
+            print(f"  set {display_type} ({w}x{h}): no real iPad capture - uploaded 1 generated image")
+            if _upload_one(sid, display_type, 0, open(png, "rb").read()):
+                uploaded += 1
+        else:
+            # A shape we can't fill from real captures and that Apple does not
+            # require in this cycle (iPhone Duo is optional until Apr 2027).
+            # Leave it alone rather than push a splash-like generated image.
+            print(f"  set {display_type} ({dims[0]}x{dims[1]}): no real capture for this shape - leaving untouched")
+            continue
+
+        # METADATA SAFETY: only remove the previous shots AFTER the
+        # replacements landed, so a failed upload can never leave a set empty
+        # (the old build shipped SPLASH-SCREEN shots here - Guideline 2.3.3).
+        if uploaded:
+            for oid in old_ids:
+                dst, _ = call("DELETE", f"appScreenshots/{oid}")
+                print(f"    removed stale screenshot {oid} ({'ok' if ok(dst) else dst})")
 
 
 def main():
