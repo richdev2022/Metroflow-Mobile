@@ -254,21 +254,26 @@ jobs:
             echo "submit=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # Only submit when the fill step above actually SUCCEEDED. The fill step
+      # deletes the stale screenshots before re-uploading, so if it failed
+      # part-way the set could be empty — submitting then would ship a listing
+      # with missing/again-wrong screenshots. `success()` keeps a failed fill
+      # from turning into a bad submission.
       - name: Setup Ruby + fastlane (submission)
-        if: steps.submitflag.outputs.submit == 'true'
+        if: success() && steps.submitflag.outputs.submit == 'true'
         uses: ruby/setup-ruby@v1
         with:
           ruby-version: '3.3'
 
       - name: Install fastlane (submission)
-        if: steps.submitflag.outputs.submit == 'true'
+        if: success() && steps.submitflag.outputs.submit == 'true'
         run: gem install fastlane --no-document
 
       # Same deliver invocation as store-production-release.yml: no binary
       # upload (TestFlight build already processed + attached), no metadata
       # or screenshot upload, IDFA declared as NOT used.
       - name: Submit latest TestFlight build for App Store review
-        if: steps.submitflag.outputs.submit == 'true'
+        if: success() && steps.submitflag.outputs.submit == 'true'
         env:
           ASC_KEY_FILE: ${{ runner.temp }}/asc-api-key.json
         run: |
