@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/callkit_service.dart';
@@ -351,7 +352,10 @@ class CallNotifier extends Notifier<IncomingCallState> {
     _ringTimeout?.cancel();
     AppFeedback.stopRingtone();
     try {
-      _socketService.emitCallAccept({'callId': call.id});
+      // callCode rides along so the backend's ring-stopped fan-out can be
+      // matched by EITHER id on the other devices (personal vs business app
+      // ring the same account — the loser must stop the instant one accepts).
+      _socketService.emitCallAccept({'callId': call.id, 'callCode': call.callCode});
     } catch (e) {
       debugPrint('Error emitting call accept: $e');
     }
@@ -361,9 +365,37 @@ class CallNotifier extends Notifier<IncomingCallState> {
       final data = response.data['data'];
       final calling = data is Map ? data['calling'] : null;
       return calling is Map ? Map<String, dynamic>.from(calling) : null;
+    } on DioException catch (e) {
+      // "CALL NOT FOUND" FIX: rings that arrived via push may carry the call
+      // CODE instead of the UUID. If the REST join 404s, resolve by code
+      // explicitly and retry with the real UUID — accepting must never
+      // dead-end on "call not found".
+      if (e.response?.statusCode != 404) {
+        debugPrint('Non-fatal: REST joinCall failed while accepting: $e');
+        return null;
+      }
+      try {
+        final code = call.callCode.isNotEmpty ? call.callCode : call.id;
+        final byCode = await _apiService.getCallByCode(code);
+        final d = byCode.data is Map ? byCode.data['data'] : null;
+        final realId = d is Map ? (d['id'] ?? '').toString() : '';
+        if (realId.isEmpty) return null;
+        if (realId != call.id) {
+          // Re-announce the accept with the canonical id so the OTHER app /
+          // device (personal vs business) stops ringing immediately.
+          try {
+            _socketService.emitCallAccept({'callId': realId, 'callCode': code});
+          } catch (_) {}
+        }
+        final response = await _apiService.joinCall(realId);
+        final data = response.data['data'];
+        final calling = data is Map ? data['calling'] : null;
+        return calling is Map ? Map<String, dynamic>.from(calling) : null;
+      } catch (e2) {
+        debugPrint('Non-fatal: join-by-code fallback failed: $e2');
+        return null;
+      }
     } catch (e) {
-      // Non-fatal: the participant may not exist in call_participants yet;
-      // the socket room join + media flow do not depend on this.
       debugPrint('Non-fatal: REST joinCall failed while accepting: $e');
       return null;
     }

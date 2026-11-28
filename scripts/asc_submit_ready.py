@@ -284,93 +284,114 @@ def make_screenshot(path, w, h, title, subtitle):
     img.save(path, "PNG")
 
 
-SCREENSHOT_SET_CANDIDATES = {
-    "iphone": ["APP_IPHONE_67", "APP_IPHONE_65", "APP_IPHONE_61"],
-    "ipad": ["APP_IPAD_PRO_3GEN_129", "APP_IPAD_105", "APP_IPAD_97"],
+# Canonical pixel dimensions per screenshot display type. Used to decide WHICH
+# local screenshot folder feeds WHICH set, instead of guessing Apple's display
+# type ids (Apple renames them — e.g. the 6.9" set is APP_IPHONE_69, the 6.7"
+# set APP_IPHONE_67 — so we match on the size the set expects).
+DISPLAY_DIMS = {
+    "APP_IPHONE_69": (1320, 2868),
+    "APP_IPHONE_67": (1290, 2796),
+    "APP_IPHONE_66": (1290, 2796),
+    "APP_IPHONE_65": (1242, 2688),
+    "APP_IPHONE_61": (1179, 2556),
+    "APP_IPHONE_58": (1125, 2436),
+    "APP_IPHONE_55": (1242, 2208),
+    "APP_IPAD_PRO_3GEN_129": (2048, 2732),
+    "APP_IPAD_PRO_3GEN_11": (1668, 2388),
+    "APP_IPAD_105": (1668, 2224),
+    "APP_IPAD_97": (1536, 2048),
 }
 
-SCREENSHOT_SPECS = {
-    "iphone": [(1320, 2868, "Banking, meetings, calls and chat", "Run your business from your pocket")],
-    "ipad": [(2064, 2752, "Built for your whole team", "Wallets, payroll, meetings and more")],
+# Real device screenshots shipped in the repo, keyed by the exact pixel size.
+LOCAL_SHOT_DIRS = {
+    (1320, 2868): os.path.join(REPO_ROOT, "fastlane", "asc_assets", "screenshots", "iphone_69"),
+    (1290, 2796): os.path.join(REPO_ROOT, "fastlane", "asc_assets", "screenshots", "iphone_67"),
 }
+
+
+def _local_shot_files(dims):
+    d = LOCAL_SHOT_DIRS.get(dims)
+    if not d or not os.path.isdir(d):
+        return []
+    return [os.path.join(d, f) for f in sorted(os.listdir(d)) if f.lower().endswith(".png")]
+
+
+def _upload_one(sid, display_type, idx, data):
+    body = {"data": {"type": "appScreenshots",
+                     "attributes": {"fileName": f"{display_type}-{idx}.png", "fileSize": len(data)},
+                     "relationships": {"appScreenshotSet": {
+                         "data": {"type": "appScreenshotSets", "id": sid}}}}}
+    st, b = call("POST", "appScreenshots", body)
+    if not ok(st):
+        print(f"    reservation FAILED {display_type} #{idx} ({st})")
+        return
+    shot = b["data"]
+    ops = (shot.get("attributes") or {}).get("uploadOperations") or []
+    upload_ok = True
+    for op in ops:
+        req = urllib.request.Request(op["url"], method=op.get("method", "PUT"))
+        for hh in (op.get("requestHeaders") or []):
+            req.add_header(hh.get("name"), hh.get("value"))
+        off = op.get("offset", 0)
+        ln = op.get("length", len(data))
+        req.data = data[off:off + ln]
+        try:
+            with urllib.request.urlopen(req, timeout=180) as resp:
+                resp.read()
+        except Exception as e:
+            print(f"    binary upload failed: {e}")
+            upload_ok = False
+    if upload_ok:
+        md5 = hashlib.md5(data).hexdigest()
+        st2, _ = call("PATCH", f"{shot['type']}/{shot['id']}",
+                      {"data": {"type": shot["type"], "id": shot["id"],
+                                "attributes": {"uploaded": True, "sourceFileChecksum": md5}}})
+        print(f"    uploaded {display_type} #{idx}: {'OK' if ok(st2) else 'commit failed'}")
 
 
 def step_screenshots(loc_id):
-    print("--- screenshots (generated + uploaded)")
+    print("--- screenshots (REAL device shots preferred, generated fallback; stale sets replaced)")
     try:
         import PIL  # noqa
     except ImportError:
         os.system("pip install pillow --quiet")
     tmpdir = "/tmp/asc_shots"
     os.makedirs(tmpdir, exist_ok=True)
+
     st, b = call("GET", f"appStoreVersionLocalizations/{loc_id}/appScreenshotSets")
     sets = b.get("data", []) if ok(st) else []
-    print(f"  existing screenshot sets: {[s['attributes'].get('screenshotDisplayType') for s in sets]}")
+    if not sets:
+        print("  no screenshot sets present - Apple creates them once a build is attached")
+        return
 
-    for kind, shots in SCREENSHOT_SPECS.items():
-        targets = [(s["id"], s["attributes"].get("screenshotDisplayType"))
-                   for s in sets
-                   if s["attributes"].get("screenshotDisplayType") in SCREENSHOT_SET_CANDIDATES[kind]]
-        if not targets:
-            for cand in SCREENSHOT_SET_CANDIDATES[kind]:
-                st, b = call("POST", "appScreenshotSets",
-                             {"data": {"type": "appScreenshotSets",
-                                       "attributes": {"screenshotDisplayType": cand},
-                                       "relationships": {"appStoreVersionLocalization": {
-                                           "data": {"type": "appStoreVersionLocalizations", "id": loc_id}}}}})
-                if ok(st):
-                    print(f"  created set {cand}")
-                    targets.append((b["data"]["id"], cand))
-                    break
-        for sid, t in targets:
-            st, b = call("GET", f"appScreenshotSets/{sid}/appScreenshots")
-            existing_shots = b.get("data", []) if ok(st) else []
-            complete = [s for s in existing_shots
-                        if ((s.get("attributes") or {}).get("assetDeliveryState") or {}).get("state") == "COMPLETE"]
-            if complete:
-                print(f"  set {t}: {len(complete)} screenshot(s) COMPLETE - skipping")
-                continue
-            for (w, h, title, sub) in shots:
-                png = os.path.join(tmpdir, f"{t}.png")
-                make_screenshot(png, w, h, title, sub)
-                data = open(png, "rb").read()
-                shot = None
-                ops = []
-                for s in existing_shots:
-                    o = (s.get("attributes") or {}).get("uploadOperations") or []
-                    if o:
-                        shot, ops = s, o
-                        break
-                if not shot:
-                    size = len(data)
-                    body = {"data": {"type": "appScreenshots",
-                                     "attributes": {"fileName": f"{t}.png", "fileSize": size},
-                                     "relationships": {"appScreenshotSet": {
-                                         "data": {"type": "appScreenshotSets", "id": sid}}}}}
-                    st, b = call("POST", "appScreenshots", body)
-                    if not ok(st):
-                        print(f"  screenshot reservation FAILED for {t}")
-                        continue
-                    shot = b["data"]
-                    ops = (shot.get("attributes") or {}).get("uploadOperations") or []
-                upload_ok = True
-                for op in ops:
-                    req = urllib.request.Request(op["url"], method=op.get("method", "PUT"))
-                    for h in (op.get("requestHeaders") or []):
-                        req.add_header(h.get("name"), h.get("value"))
-                    req.data = data[op.get("offset", 0):op.get("offset", 0) + op.get("length", len(data))]
-                    try:
-                        with urllib.request.urlopen(req, timeout=180) as resp:
-                            resp.read()
-                    except Exception as e:
-                        print(f"  binary upload failed: {e}")
-                        upload_ok = False
-                if upload_ok:
-                    md5 = hashlib.md5(data).hexdigest()
-                    patch = {"data": {"type": shot["type"], "id": shot["id"],
-                                      "attributes": {"uploaded": True, "sourceFileChecksum": md5}}}
-                    st2, _ = call("PATCH", f"{shot['type']}/{shot['id']}", patch)
-                    print(f"  screenshot uploaded to set {t}: {'OK' if ok(st2) else 'commit failed'}")
+    for s in sets:
+        sid = s["id"]
+        display_type = s["attributes"].get("screenshotDisplayType")
+        dims = DISPLAY_DIMS.get(display_type)
+        if not dims:
+            print(f"  set {display_type}: unknown display type - leaving untouched")
+            continue
+
+        # MONEY... rather METADATA SAFETY: replace, don't skip. The previous
+        # build shipped SPLASH-SCREEN shots here (Guideline 2.3.3) — leaving a
+        # COMPLETE set in place would keep showing them to App Review.
+        st, b = call("GET", f"appScreenshotSets/{sid}/appScreenshots")
+        existing = b.get("data", []) if ok(st) else []
+        for shot in existing:
+            dst, _ = call("DELETE", f"appScreenshots/{shot['id']}")
+            print(f"    removed stale screenshot {shot['id']} ({'ok' if ok(dst) else dst})")
+
+        local = _local_shot_files(dims)
+        if local:
+            print(f"  set {display_type}: uploading {len(local)} real screenshot(s)")
+            for idx, p in enumerate(local):
+                _upload_one(sid, display_type, idx, open(p, "rb").read())
+        else:
+            w, h = dims
+            png = os.path.join(tmpdir, f"{display_type}.png")
+            make_screenshot(png, w, h, "Banking, meetings, calls and chat", "Run your business from your pocket")
+            print(f"  set {display_type}: no local shots for {dims} - uploaded 1 generated image")
+            _upload_one(sid, display_type, 0, open(png, "rb").read())
 
 
 def main():
