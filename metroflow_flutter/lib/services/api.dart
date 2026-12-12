@@ -2252,6 +2252,14 @@ class ApiService {
     }, options: Options(extra: {'suppressToast': true}));
   }
 
+  /// Open/past support conversations of the caller
+  /// (GET /support/my/conversations). Response:
+  /// `{ success, data: { conversations: [{ id, status, last_message_preview, ... }] } }`.
+  Future<Response> getMySupportConversations() async {
+    return await _dio.get('/support/my/conversations',
+        options: Options(extra: {'suppressToast': true}));
+  }
+
   /// Messages of the caller's own support conversation. `after` (ISO date)
   /// returns only newer messages (incremental polling). Response:
   /// `{ success, data: { messages: [...], status } }`.

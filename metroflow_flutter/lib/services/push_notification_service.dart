@@ -1155,6 +1155,17 @@ class PushNotificationService {
         case 'chat_new':
           _navigate(_tabChat);
           break;
+        case 'support_reply':
+        case 'support_status':
+          // MetricAi customer support — open the exact session the agent
+          // replied in (Settings → MetricAi Support desk).
+          final supportConversationId =
+              (data['conversationId'] ?? data['conversation_id'] ?? '')
+                  .toString();
+          _push(supportConversationId.isNotEmpty
+              ? '/main/metric-ai?support=1&conversation=$supportConversationId'
+              : '/main/metric-ai?support=1');
+          break;
         case 'kyc':
         case 'business_kyc':
         case 'kyc_approved':
