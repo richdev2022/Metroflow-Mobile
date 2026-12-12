@@ -114,18 +114,35 @@ platform :ios do
       # rejects a bare create with 409 ENTITY_ERROR:
       #   "Please select at least one configuration for Sign In with Apple."
       # The web UI's "primary App ID" checkbox maps to the setting
-      # APPLE_ID_AUTH_APP_CONSENT = PRIMARY_APP_CONSENT (Apple docs:
-      # CapabilitySetting keys / CapabilityOption values).
-      bundle_id.create_capability(
-        "APPLE_ID_AUTH",
-        settings: [
-          {
-            key: "APPLE_ID_AUTH_APP_CONSENT",
-            value: "PRIMARY_APP_CONSENT"
-          }
-        ]
-      )
-      UI.success("Sign In with Apple capability ENABLED on bundle ID #{APP_IDENTIFIER}.")
+      # APPLE_ID_AUTH_APP_CONSENT (CapabilitySetting.key) with the option
+      # PRIMARY_APP_CONSENT (CapabilityOption.key) — per Apple's docs the
+      # setting object is { key:, options: [{ key: }] }. A flat
+      # { key:, value: } hash is rejected with 409 "additional unknown
+      # property 'value'" (CapabilityOption has NO `value` attribute).
+      begin
+        bundle_id.create_capability(
+          "APPLE_ID_AUTH",
+          settings: [
+            {
+              key: "APPLE_ID_AUTH_APP_CONSENT",
+              options: [
+                { key: "PRIMARY_APP_CONSENT" }
+              ]
+            }
+          ]
+        )
+        UI.success("Sign In with Apple capability ENABLED on bundle ID #{APP_IDENTIFIER}.")
+      rescue Spaceship::UnexpectedResponse => e
+        # Another run may have enabled it concurrently — verify via a fresh
+        # capability listing before failing the lane.
+        unless Spaceship::ConnectAPI::BundleId.find(APP_IDENTIFIER)
+                                      .get_capabilities
+                                      .any? { |c| c.capability_type.to_s.upcase.include?("APPLE_ID_AUTH") }
+          UI.error("App Store Connect rejected the capability create: #{e.message}")
+          UI.user_error!("Could not enable Sign In with Apple on #{APP_IDENTIFIER}")
+        end
+        UI.success("Sign In with Apple capability is enabled (set concurrently by another run).")
+      end
     end
   end
 
