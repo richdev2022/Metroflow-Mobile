@@ -23,6 +23,7 @@ import '../utils/app_toast.dart';
 import '../utils/timezone_data.dart';
 import '../widgets/avatar_with_initials.dart';
 import '../widgets/app_tour.dart';
+import '../widgets/password_policy.dart';
 import '../widgets/pin_input_boxes.dart';
 import 'webview_screen.dart';
 
@@ -915,42 +916,58 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   Future<void> _showCreatePasswordDialog() async {
     final newPasswordController = TextEditingController();
     final confirmPasswordController = TextEditingController();
-    bool obscure = true;
+    // Independent show/hide per field (settings parity with the web app).
+    bool obscureNew = true;
+    bool obscureConfirm = true;
 
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
           title: const Text('Create Password'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: newPasswordController,
-                obscureText: obscure,
-                decoration: InputDecoration(
-                  labelText: 'New password',
-                  hintText: 'Minimum 8 characters',
-                  border: const OutlineInputBorder(),
-                  suffixIcon: IconButton(
-                    icon: Icon(obscure
-                        ? Icons.visibility_off_outlined
-                        : Icons.visibility_outlined),
-                    onPressed: () => setDialogState(() => obscure = !obscure),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: newPasswordController,
+                  obscureText: obscureNew,
+                  // Live policy hint so the rules are known before submit.
+                  onChanged: (_) => setDialogState(() {}),
+                  decoration: InputDecoration(
+                    labelText: 'New password',
+                    hintText: 'Minimum 8 characters',
+                    border: const OutlineInputBorder(),
+                    suffixIcon: IconButton(
+                      icon: Icon(obscureNew
+                          ? Icons.visibility_off_outlined
+                          : Icons.visibility_outlined),
+                      onPressed: () =>
+                          setDialogState(() => obscureNew = !obscureNew),
+                    ),
                   ),
                 ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: confirmPasswordController,
-                obscureText: obscure,
-                onSubmitted: (_) => Navigator.of(dialogContext).pop(true),
-                decoration: const InputDecoration(
-                  labelText: 'Confirm password',
-                  border: OutlineInputBorder(),
+                PasswordPolicyChecklist(
+                    password: newPasswordController.text),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: confirmPasswordController,
+                  obscureText: obscureConfirm,
+                  onSubmitted: (_) => Navigator.of(dialogContext).pop(true),
+                  decoration: InputDecoration(
+                    labelText: 'Confirm password',
+                    border: const OutlineInputBorder(),
+                    suffixIcon: IconButton(
+                      icon: Icon(obscureConfirm
+                          ? Icons.visibility_off_outlined
+                          : Icons.visibility_outlined),
+                      onPressed: () => setDialogState(
+                          () => obscureConfirm = !obscureConfirm),
+                    ),
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
           actions: [
             TextButton(
@@ -972,9 +989,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     newPasswordController.dispose();
     confirmPasswordController.dispose();
 
-    if (password.length < 8) {
-      AppToast.show('Password must be at least 8 characters',
-          type: AppToastType.error);
+    // Full backend policy mirrored client-side (length + letter/digit +
+    // denylist) with the exact backend error sentences.
+    final policyError = validatePasswordPolicy(password);
+    if (policyError != null) {
+      AppToast.show(policyError, type: AppToastType.error);
       return;
     }
     if (password != confirmPassword) {
@@ -990,51 +1009,75 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final currentPasswordController = TextEditingController();
     final newPasswordController = TextEditingController();
     final confirmPasswordController = TextEditingController();
-    bool obscure = true;
+    // Independent show/hide per field (settings parity with the web app).
+    bool obscureCurrent = true;
+    bool obscureNew = true;
+    bool obscureConfirm = true;
 
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
           title: const Text('Change Password'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: currentPasswordController,
-                obscureText: obscure,
-                decoration: const InputDecoration(
-                  labelText: 'Current password',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: newPasswordController,
-                obscureText: obscure,
-                decoration: InputDecoration(
-                  labelText: 'New password',
-                  hintText: 'Minimum 8 characters',
-                  border: const OutlineInputBorder(),
-                  suffixIcon: IconButton(
-                    icon: Icon(obscure
-                        ? Icons.visibility_off_outlined
-                        : Icons.visibility_outlined),
-                    onPressed: () => setDialogState(() => obscure = !obscure),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: currentPasswordController,
+                  obscureText: obscureCurrent,
+                  decoration: InputDecoration(
+                    labelText: 'Current password',
+                    border: const OutlineInputBorder(),
+                    suffixIcon: IconButton(
+                      icon: Icon(obscureCurrent
+                          ? Icons.visibility_off_outlined
+                          : Icons.visibility_outlined),
+                      onPressed: () => setDialogState(
+                          () => obscureCurrent = !obscureCurrent),
+                    ),
                   ),
                 ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: confirmPasswordController,
-                obscureText: obscure,
-                onSubmitted: (_) => Navigator.of(dialogContext).pop(true),
-                decoration: const InputDecoration(
-                  labelText: 'Confirm new password',
-                  border: OutlineInputBorder(),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: newPasswordController,
+                  obscureText: obscureNew,
+                  // Live policy hint so the rules are known before submit.
+                  onChanged: (_) => setDialogState(() {}),
+                  decoration: InputDecoration(
+                    labelText: 'New password',
+                    hintText: 'Minimum 8 characters',
+                    border: const OutlineInputBorder(),
+                    suffixIcon: IconButton(
+                      icon: Icon(obscureNew
+                          ? Icons.visibility_off_outlined
+                          : Icons.visibility_outlined),
+                      onPressed: () =>
+                          setDialogState(() => obscureNew = !obscureNew),
+                    ),
+                  ),
                 ),
-              ),
-            ],
+                PasswordPolicyChecklist(
+                    password: newPasswordController.text),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: confirmPasswordController,
+                  obscureText: obscureConfirm,
+                  onSubmitted: (_) => Navigator.of(dialogContext).pop(true),
+                  decoration: InputDecoration(
+                    labelText: 'Confirm new password',
+                    border: const OutlineInputBorder(),
+                    suffixIcon: IconButton(
+                      icon: Icon(obscureConfirm
+                          ? Icons.visibility_off_outlined
+                          : Icons.visibility_outlined),
+                      onPressed: () => setDialogState(
+                          () => obscureConfirm = !obscureConfirm),
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
           actions: [
             TextButton(
@@ -1063,9 +1106,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           type: AppToastType.error);
       return;
     }
-    if (password.length < 8) {
-      AppToast.show('New password must be at least 8 characters',
-          type: AppToastType.error);
+    // Full backend policy mirrored client-side (length + letter/digit +
+    // denylist) with the exact backend error sentences.
+    final policyError = validatePasswordPolicy(password);
+    if (policyError != null) {
+      AppToast.show(policyError, type: AppToastType.error);
       return;
     }
     if (password != confirmPassword) {
@@ -1351,11 +1396,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
       return;
     }
+    // Embed mode strips the marketing site Header/Footer so the flow reads
+    // like a native Settings screen (same ?embed=1 the web Settings iframes).
+    const embedUrl = 'https://metricorex.com/delete-account?embed=1';
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => const InAppWebViewScreen(
           title: 'Delete Account',
-          url: url,
+          url: embedUrl,
         ),
       ),
     );
@@ -1588,6 +1636,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       onTap: () => context.push('/forgot-password'), // push so back works
                     ),
                     _sectionTitle('Support'),
+                    _settingItem(
+                      icon: Icons.support_agent_rounded,
+                      title: 'MetricAi Support',
+                      subtitle:
+                          'Chat with our support team — replies land right here',
+                      onTap: () => context.push('/main/metric-ai?support=1'),
+                    ),
                     _settingItem(
                       icon: Icons.tour_outlined,
                       title: 'Take the App Tour',

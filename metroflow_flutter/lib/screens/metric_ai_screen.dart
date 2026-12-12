@@ -34,7 +34,18 @@ import '../widgets/metric_ai_logo.dart';
 ///   transcript) transforms this same screen into a live support
 ///   conversation (5s polling, customer/agent bubbles, conclude action).
 class MetricAiScreen extends ConsumerStatefulWidget {
-  const MetricAiScreen({super.key});
+  const MetricAiScreen({
+    super.key,
+    /// Explicit customer-support entry (Settings row / support push tap):
+    /// skip the AI view and open (or start) the human support session.
+    this.startInSupportMode = false,
+    /// Conversation id handed over by a support_reply push tap — opens THAT
+    /// session directly instead of the most recent one.
+    this.supportConversationId,
+  });
+
+  final bool startInSupportMode;
+  final String? supportConversationId;
 
   @override
   ConsumerState<MetricAiScreen> createState() => _MetricAiScreenState();
@@ -106,6 +117,7 @@ class _MetricAiScreenState extends ConsumerState<MetricAiScreen> {
   void initState() {
     super.initState();
     _loadStatus();
+    if (widget.startInSupportMode) _beginDirectSupport();
   }
 
   @override
@@ -805,6 +817,103 @@ class _MetricAiScreenState extends ConsumerState<MetricAiScreen> {
         );
       },
     );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Direct customer-support entry (Settings row / support push tap) — no AI
+  // chat needed first: reopen an open/pending session, or start a new one
+  // with the signed-in profile instead of asking for name + email again.
+  // ---------------------------------------------------------------------------
+
+  Future<void> _beginDirectSupport() async {
+    if (_supportMode) return;
+    final presetId = widget.supportConversationId;
+    if (presetId != null && presetId.isNotEmpty) {
+      try {
+        final res = await _api.getMySupportMessages(presetId);
+        final data = res.data is Map ? res.data['data'] : null;
+        final status =
+            data is Map ? (data['status']?.toString() ?? 'open') : 'open';
+        if (!mounted) return;
+        if (status == 'resolved' || status == 'closed') {
+          // Session concluded — start a fresh one instead of a dead thread.
+          await _beginFreshSupportConversation();
+        } else {
+          _enterSupportMode(presetId, status);
+        }
+      } catch (e) {
+        Logger.error('Support session open failed: $e');
+        if (mounted) await _beginFreshSupportConversation();
+      }
+      return;
+    }
+    try {
+      final res = await _api.getMySupportConversations();
+      final data = res.data is Map ? res.data['data'] : null;
+      final list = data is Map ? (data['conversations'] as List?) : null;
+      if (!mounted) return;
+      if (list != null) {
+        for (final item in list) {
+          if (item is! Map) continue;
+          final status = (item['status'] ?? '').toString();
+          if (status == 'open' || status == 'pending') {
+            _enterSupportMode(
+                (item['id'] ?? '').toString(), status.isEmpty ? 'open' : status);
+            return;
+          }
+        }
+      }
+      await _beginFreshSupportConversation();
+    } catch (e) {
+      Logger.error('Support conversations failed: $e');
+      if (mounted) await _beginFreshSupportConversation();
+    }
+  }
+
+  Future<void> _beginFreshSupportConversation() async {
+    String name = '';
+    String email = '';
+    try {
+      final me = await _api.getMe();
+      final data = me.data is Map ? me.data['data'] : null;
+      if (data is Map) {
+        name = (data['name'] ??
+                data['fullName'] ??
+                data['businessName'] ??
+                '')
+            .toString();
+        email = (data['email'] ?? '').toString();
+      }
+    } catch (_) {
+      // Prefill failures fall through to the manual form below.
+    }
+    if (!mounted) return;
+    if (name.isEmpty || email.isEmpty) {
+      _showEscalationSheet();
+      return;
+    }
+    try {
+      final response = await _api.escalateToSupport(
+        name: name,
+        email: email,
+        channel: 'mobile',
+      );
+      final data = response.data is Map ? response.data['data'] : null;
+      final conversationId = data is Map
+          ? (data['conversationId'] ?? data['id'])?.toString()
+          : null;
+      final status =
+          data is Map ? (data['status']?.toString() ?? 'open') : 'open';
+      if (!mounted) return;
+      if (conversationId == null || conversationId.isEmpty) {
+        _showEscalationSheet();
+        return;
+      }
+      _enterSupportMode(conversationId, status);
+    } catch (e) {
+      Logger.error('Direct support start failed: $e');
+      if (mounted) _showEscalationSheet();
+    }
   }
 
   void _enterSupportMode(String conversationId, String status) {

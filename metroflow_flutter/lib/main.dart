@@ -753,7 +753,14 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
             ),
             GoRoute(
               path: 'metric-ai',
-              builder: (context, state) => const MetricAiScreen(),
+              builder: (context, state) => MetricAiScreen(
+                // Deep links: Settings "MetricAi Support" row and the
+                // support_reply push tap land straight in the support desk.
+                startInSupportMode:
+                    state.uri.queryParameters['support'] == '1',
+                supportConversationId:
+                    state.uri.queryParameters['conversation'],
+              ),
             ),
             GoRoute(
               path: 'calls',
