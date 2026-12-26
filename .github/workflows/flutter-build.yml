@@ -24,7 +24,13 @@ concurrency:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    # ubuntu-latest migrated to Ubuntu 26.04 in Nov 2026 (CMake 4.5.x on
+    # PATH, NDK 27.3/29/30 preinstalled, fatter image = less free disk).
+    # Two consecutive runs (#174/#175, one of them a docs-only commit)
+    # failed at ~5min on the 26.04 image while the identical workflow was
+    # green on Dec 18 (#173, 12m11s) — pin the runner to the last known-good
+    # image family instead of riding image rolls.
+    runs-on: ubuntu-24.04
 
     env:
       # Present only when the user configured the Play Store service account
@@ -44,13 +50,26 @@ jobs:
           echo "=== disk before cleanup ==="
           df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/.ghcup /opt/ghc \
-            /usr/local/share/boost /opt/codeql 2>/dev/null || true
+            /usr/local/share/boost /opt/codeql /opt/hostedtoolcache/CodeQL \
+            /usr/share/swift /usr/local/share/chromium /opt/microsoft \
+            /etc/mysql /usr/share/postgresql* /usr/share/sqlserver 2>/dev/null || true
           sudo docker image prune --all --force >/dev/null 2>&1 || true
           sudo rm -rf /usr/local/lib/android/sdk/ndk/* 2>/dev/null || true
           sudo apt-get clean >/dev/null 2>&1 || true
           sudo rm -rf /var/lib/apt/lists/* /home/runner/.cache/pip 2>/dev/null || true
           echo "=== disk after cleanup ==="
           df -h /
+
+      # The pinned NDK is deleted above and re-downloaded on every run — the
+      # download has historically been the flaky step (truncated zips, slow
+      # mirrors). Cache the extracted NDK so after the first success it is
+      # restored in seconds and the install step's source.properties check
+      # skips the download entirely.
+      - name: Cache pinned NDK 28.2.13676358
+        uses: actions/cache@v4
+        with:
+          path: /usr/local/lib/android/sdk/ndk/28.2.13676358
+          key: android-ndk-28.2.13676358-linux
 
       # The app pins ndkVersion 28.2.13676358 (android/app/build.gradle.kts) and
       # the cleanup above deliberately deletes every preinstalled NDK, so AGP
@@ -157,7 +176,10 @@ jobs:
 
       - name: Build APK
         working-directory: metroflow_flutter
-        run: flutter build apk --release --build-number=$VERSION_CODE
+        run: |
+          echo "=== disk before APK build ==="
+          df -h /
+          flutter build apk --release --build-number=$VERSION_CODE
 
       - name: Build AAB
         working-directory: metroflow_flutter
