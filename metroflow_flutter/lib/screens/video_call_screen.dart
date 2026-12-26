@@ -883,9 +883,14 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
     }
     await _stopMediaRoom();
     if (!mounted || _hasLeft) return;
+    // Promote to a local so the nullable _resolvedRoomId can be checked
+    // safely (property access on `String?` is a compile error — this was
+    // the #174 CI APK failure).
+    final resolvedId = _resolvedRoomId;
     if (widget.isMeeting) {
       _socket.emitMeetingJoin({
-        'meetingId': _resolvedRoomId.isNotEmpty ? _resolvedRoomId : widget.roomId,
+        'meetingId':
+            resolvedId != null && resolvedId.isNotEmpty ? resolvedId : widget.roomId,
         'userId': _resolvedUserId,
         'userName': _resolvedUserName,
         'isHost': _isCallHost,

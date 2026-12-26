@@ -21,16 +21,21 @@ cd metroflow_flutter
 
 ```bash
 flutter pub get                 # resolves (already done once)
-flutter analyze                 # must report ZERO errors (warnings/infos tolerated)
+flutter analyze | grep -c "error •"   # MUST print 0 — count the errors explicitly!
 flutter test                    # dashboard_screen_test + widget_test must pass
-flutter build bundle --release  # full Dart AOT release compile + asset validation
 ```
 
-`flutter build bundle --release` is the local stand-in for the CI APK/AAB Dart
-build — it runs the same kernel + AOT snapshot pipeline without needing
-Gradle/NDK (which does not fit this sandbox's disk). Only Gradle-native
-failures (NDK download flake, runner disk exhaustion — both documented
-failure modes in the workflow) can still only be caught in CI.
+**Count the errors — do not eyeball the list.** `flutter analyze` prints
+warnings/infos alphabetically and it is easy to miss errors deeper in the
+list (the ad5a700 push shipped a `unchecked_use_of_nullable_value` error in
+`video_call_screen.dart` this way and broke the CI APK build for three runs).
+
+**`flutter build bundle --release` is NOT a Dart compile gate** — it only
+assembles the asset bundle (AssetManifest/fonts/NOTICES) and exits 0 even
+with compile errors in lib/. The full Dart AOT compile (the same
+`dart_build` target that failed on CI) only runs inside Gradle, which needs
+the NDK and does not fit this sandbox — so `flutter analyze` with an
+explicit error count is the strictest local Dart check available.
 
 ## Note on the Gradle side
 
