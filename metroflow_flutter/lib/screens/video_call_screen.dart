@@ -282,6 +282,11 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
   bool _eventsWired = false;
   bool _isConnecting = true;
   bool _isSwitchingScreenShare = false;
+  // Toggle re-entrancy: rapid taps queue overlapping device operations that
+  // never complete (the camera off→on hang) — one at a time.
+  bool _isTogglingAudio = false;
+  bool _isTogglingVideo = false;
+  bool _isSwitchingCamera = false;
   String _connectionLabel = 'Connecting...';
 
   // Live captions (provider-agnostic — they ride the app's own socket
@@ -462,18 +467,28 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
     await _screenRenderer.initialize();
     if (!mounted || _hasLeft) return;
     _wireRoomEvents();
+    // Mobile OSes routinely kill background sockets; socket.io reconnects
+    // transparently but room membership + mediasoup transports rode the OLD
+    // session — roster updates and producer events silently died while the
+    // UI still said "Connected". Re-establish membership + media on
+    // reconnect (removed again in _cleanup).
+    _socket.addOnReconnected(_handleSocketReconnected);
 
     if (widget.isMeeting) {
       // Ack variant: capture the CANONICAL meeting id (the server resolves
       // meeting codes → uuid) so room-scoped events (chat, roster, reactions,
       // recording) match even when this screen was opened with a code.
+      _cancelJoinWatchdog();
+      _joinReEmitted = false;
+      _mediaConnected = false;
+      final meetingJoinPayload = <String, dynamic>{
+        'meetingId': widget.roomId,
+        'userId': _resolvedUserId,
+        'userName': _resolvedUserName,
+        'isHost': false,
+      };
       try {
-        final ack = await _socket.emitMeetingJoinWithAck({
-          'meetingId': widget.roomId,
-          'userId': _resolvedUserId,
-          'userName': _resolvedUserName,
-          'isHost': false,
-        });
+        final ack = await _socket.emitMeetingJoinWithAck(meetingJoinPayload);
         if (ack is Map) {
           final resolved = ack['meetingId']?.toString();
           if (resolved != null && resolved.isNotEmpty) {
@@ -487,13 +502,12 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
       } catch (_) {
         // Ack unavailable (very old backend / socket hiccup) — fall back to
         // the fire-and-forget join; room events still work when the ids match.
-        _socket.emitMeetingJoin({
-          'meetingId': widget.roomId,
-          'userId': _resolvedUserId,
-          'userName': _resolvedUserName,
-          'isHost': false,
-        });
+        _socket.emitMeetingJoin(meetingJoinPayload);
       }
+      // Meetings never armed a join watchdog: a stalled media connect sat on
+      // a silent "Connecting…" state with no retry path. Mirror the call
+      // flow — re-emit the join once, then surface the retry banner.
+      _armMeetingWatchdog(meetingJoinPayload);
       await _startMediaSession();
       return;
     }
@@ -829,10 +843,63 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
     });
   }
 
+  /// Meeting-side twin of [_armJoinWatchdog]: calls re-emit `call:join`,
+  /// meetings re-emit `meeting:join`. 15s with no media connection → re-emit
+  /// the meeting join once; still nothing 12s later → surface the retry
+  /// banner instead of sitting on a silent "Connecting…" state forever.
+  void _armMeetingWatchdog(Map<String, dynamic> payload) {
+    _cancelJoinWatchdog();
+    _joinWatchdog = Timer(const Duration(seconds: 15), () {
+      if (!mounted || _hasLeft || _mediaConnected || _isWaitingForAdmission) return;
+      if (!_joinReEmitted) {
+        _joinReEmitted = true;
+        Logger.log('meeting:join watchdog — media not connected after 15s, re-emitting join');
+        _socket.emitMeetingJoin(payload);
+        _joinWatchdog = Timer(const Duration(seconds: 12), () {
+          if (!mounted || _hasLeft || _mediaConnected || _isWaitingForAdmission) return;
+          setState(() => _showJoinRetry = true);
+        });
+      } else {
+        setState(() => _showJoinRetry = true);
+      }
+    });
+  }
+
+  /// The signaling socket reconnected mid-call (OS killed the background
+  /// socket): room membership + mediasoup transports rode the OLD session,
+  /// so roster/producer events are dead even while the UI says "Connected".
+  /// Re-enter cleanly on the fresh socket: re-emit the room join, stop the
+  /// stale media room (releases its capture) and rebuild transports.
+  Future<void> _handleSocketReconnected() async {
+    if (!mounted || _hasLeft) return;
+    // The initial join is still in flight (waitForConnection handles it) and
+    // waiting-room admission re-enters on its own — don't fight those flows.
+    if (_isConnecting || _isWaitingForAdmission) return;
+    if (!_socket.isConnected) return;
+    Logger.log('socket reconnected mid-call — re-joining room + restarting media');
+    _mediaConnected = false;
+    if (mounted) {
+      setState(() => _connectionLabel = 'Reconnecting…');
+    }
+    await _stopMediaRoom();
+    if (!mounted || _hasLeft) return;
+    if (widget.isMeeting) {
+      _socket.emitMeetingJoin({
+        'meetingId': _resolvedRoomId.isNotEmpty ? _resolvedRoomId : widget.roomId,
+        'userId': _resolvedUserId,
+        'userName': _resolvedUserName,
+        'isHost': _isCallHost,
+      });
+      await _startMediaSession();
+    } else {
+      // Calls re-run the full join flow (waiting-room support included).
+      await _joinCallRoom();
+    }
+  }
+
   /// Retry button of the "Still connecting…" banner: reset the overlay and
   /// run the whole join flow again. Never wipes the room silently.
-  Future<void> _retryJoin() async {
-    if (!mounted) return;
+  Future<void> _retryJoin() async {    if (!mounted) return;
     setState(() {
       _showJoinRetry = false;
       _mediaFailed = false;
@@ -840,6 +907,11 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
       _connectionLabel = 'Reconnecting…';
     });
     _mediaConnected = false;
+    // A failed/stale session still holds the camera/mic + transports —
+    // stop it before re-entering, or the retry's getUserMedia can fail
+    // with "unable to connect media" (the REDIAL FIX leak).
+    await _stopMediaRoom();
+    if (!mounted) return;
     if (widget.isMeeting) {
       // Same ack capture as the initial join (retry path).
       try {
@@ -1029,6 +1101,27 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
     );
   }
 
+  /// Stop and drop the current media room (if any) WITHOUT touching the UI
+  /// state. A failed or abandoned session keeps its transports and its
+  /// getUserMedia capture alive — the next attempt's getUserMedia then fails
+  /// with "unable to connect media" while the camera/mic is still held (the
+  /// REDIAL FIX scenario documented in MediasoupRoomService.stop). Every
+  /// re-entry path (retry, socket reconnect, provider retry) must stop the
+  /// previous room first.
+  Future<void> _stopMediaRoom() async {
+    final room = _room;
+    _room = null;
+    try {
+      _localRenderer.srcObject = null;
+    } catch (_) {}
+    if (room == null) return;
+    try {
+      await room.stop();
+    } catch (e) {
+      Logger.error('Error stopping media room: $e');
+    }
+  }
+
   /// The normal mediasoup start sequence (device load → transports →
   /// produce → consume existing). Shared by both join paths: straight-in and
   /// post-admission.
@@ -1097,14 +1190,11 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
       _onMediaConnected();
     } catch (e) {
       Logger.error('Error joining room: $e');
-      if (!mounted) return;
-      setState(() {
-        _isConnecting = false;
-        _connectionLabel = 'Unable to connect media';
-      });
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Unable to connect media: $e')),
-      );
+      // Release the failed attempt's transports + camera/mic BEFORE surfacing
+      // the retry banner: the retry's getUserMedia fails while the dead
+      // session still holds the capture.
+      await _stopMediaRoom();
+      _surfaceMediaFailure(e);
     }
   }
 
@@ -1657,6 +1747,9 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
     }
     _waitingHintTimer?.cancel();
     _waitingHintTimer = null;
+    // Drop the mid-call reconnect hook registered in _initRoom — a dead
+    // screen must not re-join rooms.
+    _socket.removeOnReconnected(_handleSocketReconnected);
     _joinWatchdog?.cancel();
     _joinWatchdog = null;
     _elapsedTicker?.cancel();
@@ -1706,13 +1799,15 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
   }
 
   Future<void> _toggleAudio() async {
+    if (_isTogglingAudio) return;
+    _isTogglingAudio = true;
     final enabled = !_isAudioEnabled;
     setState(() => _isAudioEnabled = enabled);
     try {
       if (_isLiveKit) {
-        await _engine?.setMicEnabled(enabled);
+        await _engine?.setMicEnabled(enabled).timeout(const Duration(seconds: 8));
       } else {
-        await _room?.setAudioEnabled(enabled);
+        await _room?.setAudioEnabled(enabled).timeout(const Duration(seconds: 8));
       }
     } catch (e) {
       Logger.error('Error toggling microphone: $e');
@@ -1721,41 +1816,68 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Microphone toggle failed: $e')),
       );
+    } finally {
+      _isTogglingAudio = false;
     }
   }
 
   Future<void> _toggleVideo() async {
+    if (_isTogglingVideo) return;
+    _isTogglingVideo = true;
     final enabled = !_isVideoEnabled;
     setState(() => _isVideoEnabled = enabled);
     try {
+      // The camera off→on cycle re-opens the capture device (LiveKit
+      // republish / device flip) — on some devices that native call never
+      // completes and the await hung forever, leaving the button "on" with a
+      // dead camera. Bound it: on timeout the toggle reverts and the user
+      // can retry immediately instead of the room hanging.
       if (_isLiveKit) {
-        await _engine?.setCameraEnabled(enabled);
+        await _engine?.setCameraEnabled(enabled).timeout(const Duration(seconds: 8));
       } else {
-        await _room?.setVideoEnabled(enabled);
+        await _room?.setVideoEnabled(enabled).timeout(const Duration(seconds: 8));
       }
     } catch (e) {
       Logger.error('Error toggling camera: $e');
       if (!mounted) return;
       setState(() => _isVideoEnabled = !enabled);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Camera toggle failed: $e')),
+        SnackBar(
+          content: Text(
+            e is TimeoutException
+                ? 'Camera did not respond — tap the camera button to retry.'
+                : 'Camera toggle failed: $e',
+          ),
+        ),
       );
+    } finally {
+      _isTogglingVideo = false;
     }
   }
 
   Future<void> _switchCamera() async {
+    if (_isSwitchingCamera) return;
+    _isSwitchingCamera = true;
     try {
       if (_isLiveKit) {
-        await _engine?.switchCamera();
+        await _engine?.switchCamera().timeout(const Duration(seconds: 8));
       } else {
-        await _room?.switchCamera();
+        await _room?.switchCamera().timeout(const Duration(seconds: 10));
       }
     } catch (e) {
       Logger.error('Error switching camera: $e');
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Unable to switch camera: $e')),
+        SnackBar(
+          content: Text(
+            e is TimeoutException
+                ? 'Camera switch timed out — try again.'
+                : 'Unable to switch camera: $e',
+          ),
+        ),
       );
+    } finally {
+      _isSwitchingCamera = false;
     }
   }
 
@@ -3324,9 +3446,13 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
   }
 
   Widget _buildControls() {
-    // Wrap (not Row): on narrow screens (320dp) the controls flow onto a
-    // second line instead of overflowing — the hang-up button ALWAYS stays
-    // visible. Minimum touch target is 48dp via _dockButton/_leaveButton.
+    // Primary dock redesign: the OLD dock wrapped 12 buttons onto two rows
+    // and ate a third of the screen. Only the controls used every minute
+    // stay here — mic, camera, audio route, More, hang-up — guaranteed on
+    // ONE line even at 320dp (5 buttons + end-call ≈ 250dp). Chat is NOT
+    // duplicated here (the top bar has it); everything else lives in the
+    // "More" bottom sheet: flip camera, screen share, add people, captions,
+    // recording, reactions, raise hand.
     return Center(
       child: Container(
         constraints: const BoxConstraints(maxWidth: 560),
@@ -3361,12 +3487,6 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
                 active: _isVideoEnabled,
                 onPressed: _toggleVideo,
               ),
-            if (widget.enableVideo)
-              _dockButton(
-                icon: Icons.flip_camera_ios,
-                active: true,
-                onPressed: _switchCamera,
-              ),
             // Audio output route (earpiece / speaker / bluetooth) — opens the
             // Google-Dialer-style picker sheet.
             _dockButton(
@@ -3374,60 +3494,148 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
               active: _audioRoute != AudioRoute.earpiece,
               onPressed: _switchingAudioRoute ? null : _showAudioRouteSheet,
             ),
-            // Screen share is a VIDEO-call feature (an audio-only call has
-            // nothing to show for it) — hide it on audio calls.
-            if (widget.enableVideo)
-              _dockButton(
-                icon: _isScreenSharing ? Icons.stop_screen_share : Icons.screen_share,
-                active: _isScreenSharing,
-                onPressed: _isSwitchingScreenShare ? null : _toggleScreenShare,
-              ),
-            if (widget.isMeeting)
-              _dockButton(
-                icon: Icons.chat_bubble_outline_rounded,
-                active: _showChat,
-                onPressed: () => setState(() => _showChat = !_showChat),
-              ),
-            // Add people / copy invite (meetings + group calls): opens the
-            // invite sheet with the FULL meeting link and the participant
-            // picker. Previously missing entirely on mobile — adding a
-            // participant from inside the room was impossible.
             _dockButton(
-              icon: Icons.person_add_alt_1_rounded,
-              active: true,
-              onPressed: _showInviteSheet,
-            ),
-            _dockButton(
-              icon: _showCaptions ? Icons.closed_caption : Icons.closed_caption_off,
-              active: _showCaptions,
-              onPressed: _toggleCaptions,
-            ),
-            _dockButton(
-              icon: _isRecording ? Icons.fiber_manual_record : Icons.radio_button_unchecked,
-              active: _isRecording,
-              activeColor: const Color(0xFFEF4444),
-              onPressed: _toggleRecording,
-            ),
-            // Reactions: toggles the 6-emoji strip above the dock.
-            _dockButton(
-              icon: _showReactionBar
-                  ? Icons.emoji_emotions
-                  : Icons.emoji_emotions_outlined,
-              active: _showReactionBar,
-              onPressed: _toggleReactionBar,
-            ),
-            // Raise hand toggle — amber highlight while raised; the server's
-            // call:hand-updated broadcast is the authoritative state.
-            _dockButton(
-              icon: Icons.front_hand,
-              active: _handRaised,
-              activeColor: const Color(0xFFF59E0B),
-              onPressed: _toggleHand,
+              icon: Icons.more_horiz,
+              active: false,
+              onPressed: _showMoreControlsSheet,
             ),
             _leaveButton(),
           ],
         ),
       ),
+    );
+  }
+
+  /// "More" bottom sheet: the secondary call controls (labeled rows instead
+  /// of mystery icons), mirroring the live toggle states.
+  void _showMoreControlsSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF0B1220),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetContext) {
+        Widget row({
+          required IconData icon,
+          required String label,
+          bool active = false,
+          Color? activeColor,
+          VoidCallback? onPressed,
+        }) {
+          final color =
+              active ? (activeColor ?? const Color(0xFF2563EB)) : Colors.white70;
+          return ListTile(
+            leading: Icon(icon, color: color),
+            title: Text(
+              label,
+              style: const TextStyle(color: Colors.white, fontSize: 15),
+            ),
+            trailing: active
+                ? Icon(Icons.check_circle_rounded,
+                    color: activeColor ?? const Color(0xFF2563EB), size: 20)
+                : null,
+            onTap: onPressed == null
+                ? null
+                : () {
+                    Navigator.of(sheetContext).pop();
+                    onPressed();
+                  },
+          );
+        }
+
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Padding(
+                padding: EdgeInsets.fromLTRB(20, 14, 20, 4),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    'More controls',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+              if (widget.isMeeting)
+                row(
+                  icon: Icons.chat_bubble_outline_rounded,
+                  label: _showChat ? 'Hide chat' : 'Show chat',
+                  active: _showChat,
+                  onPressed: () => setState(() => _showChat = !_showChat),
+                ),
+              if (widget.enableVideo)
+                row(
+                  icon: Icons.flip_camera_ios,
+                  label: 'Flip camera',
+                  onPressed: _switchCamera,
+                ),
+              // Screen share is a VIDEO-call feature (an audio-only call has
+              // nothing to show for it) — hide it on audio calls.
+              if (widget.enableVideo)
+                row(
+                  icon: _isScreenSharing
+                      ? Icons.stop_screen_share
+                      : Icons.screen_share,
+                  label: _isScreenSharing ? 'Stop sharing screen' : 'Share screen',
+                  active: _isScreenSharing,
+                  onPressed:
+                      _isSwitchingScreenShare ? null : _toggleScreenShare,
+                ),
+              // Add people / copy invite (meetings + group calls): opens the
+              // invite sheet with the FULL meeting link and the participant
+              // picker.
+              row(
+                icon: Icons.person_add_alt_1_rounded,
+                label: 'Add people',
+                onPressed: _showInviteSheet,
+              ),
+              row(
+                icon: _showCaptions
+                    ? Icons.closed_caption
+                    : Icons.closed_caption_off,
+                label: _showCaptions ? 'Hide captions' : 'Captions',
+                active: _showCaptions,
+                onPressed: _toggleCaptions,
+              ),
+              row(
+                icon: _isRecording
+                    ? Icons.fiber_manual_record
+                    : Icons.radio_button_unchecked,
+                label: _isRecording ? 'Stop recording' : 'Record',
+                active: _isRecording,
+                activeColor: const Color(0xFFEF4444),
+                onPressed: _toggleRecording,
+              ),
+              // Reactions: toggles the 6-emoji strip above the dock.
+              row(
+                icon: _showReactionBar
+                    ? Icons.emoji_emotions
+                    : Icons.emoji_emotions_outlined,
+                label: 'Reactions',
+                active: _showReactionBar,
+                onPressed: _toggleReactionBar,
+              ),
+              // Raise hand toggle — amber highlight while raised; the
+              // server's call:hand-updated broadcast is the authoritative
+              // state.
+              row(
+                icon: Icons.front_hand,
+                label: _handRaised ? 'Lower hand' : 'Raise hand',
+                active: _handRaised,
+                activeColor: const Color(0xFFF59E0B),
+                onPressed: _toggleHand,
+              ),
+              const SizedBox(height: 10),
+            ],
+          ),
+        );
+      },
     );
   }
 

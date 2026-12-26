@@ -125,6 +125,17 @@ class AppleAuthService {
       if (e.code.toUpperCase().contains('CANCEL') || detailCode == 1001) {
         return null;
       }
+      // ASAuthorizationError.unknown (1000): the Apple sheet never appears
+      // and the call fails instantly, before any network request — the app
+      // build was signed WITHOUT the Sign In with Apple capability in its
+      // provisioning profile. Say so precisely instead of the generic text.
+      if (e.code == '1000' || detailCode == 1000) {
+        throw AppleSignInException(
+          'Sign in with Apple is not set up in this app build. Please '
+          'update the app from the App Store, or contact support if this '
+          'persists.',
+        );
+      }
       throw AppleSignInException(_mapError(e));
     } on AppleSignInException {
       rethrow;
@@ -136,11 +147,22 @@ class AppleAuthService {
   /// Maps plugin-level authorization failures to friendly messages.
   /// `canceled` is handled upstream and never reaches here.
   String _mapAuthorizationError(SignInWithAppleAuthorizationException e) {
+    // Diagnostic: log the RAW error so a user-reported "failed instantly"
+    // can be traced to its ASAuthorization code (e.g. 1000 = the installed
+    // build lacks the Sign In with Apple capability in its provisioning
+    // profile — no sheet, no network call).
+    debugPrint('AppleSignIn authorization error: code=${e.code} ${e.message}');
     switch (e.code) {
       case AuthorizationErrorCode.invalidResponse:
       case AuthorizationErrorCode.notHandled:
         return 'Sign in with Apple is blocked by the app configuration. '
             'Please update the app or contact support.';
+      case AuthorizationErrorCode.unknown:
+        // ASAuthorizationError.unknown (1000) — capability missing from the
+        // build's provisioning profile.
+        return 'Sign in with Apple is not set up in this app build. Please '
+            'update the app from the App Store, or contact support if this '
+            'persists.';
       default:
         return 'Apple sign-in failed. Please try again or continue with your '
             'email and password.';
@@ -154,6 +176,9 @@ class AppleAuthService {
   }
 
   String _mapError(Object error) {
+    // Diagnostic: keep the raw error in logs — a device-side "failed
+    // instantly" report is only traceable through it.
+    debugPrint('AppleSignIn raw error: $error');
     final raw = error.toString().toLowerCase();
     if (raw.contains('network') ||
         raw.contains('-1009') ||
@@ -164,6 +189,13 @@ class AppleAuthService {
     if (raw.contains('invalid_response') || raw.contains('key')) {
       return 'Sign in with Apple is blocked by the app configuration. Please '
           'update the app or contact support.';
+    }
+    // Raw iOS error 1000 (unknown) — capability missing from the build's
+    // provisioning profile; the sheet never appears.
+    if (raw.contains('error 1000') || raw.contains('code 1000')) {
+      return 'Sign in with Apple is not set up in this app build. Please '
+          'update the app from the App Store, or contact support if this '
+          'persists.';
     }
     return 'Apple sign-in failed. Please try again or continue with your '
         'email and password.';

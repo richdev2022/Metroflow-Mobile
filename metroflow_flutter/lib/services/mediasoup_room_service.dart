@@ -145,17 +145,53 @@ class MediasoupRoomService {
     for (final track in localStream?.getAudioTracks() ?? <MediaStreamTrack>[]) {
       track.enabled = enabled;
     }
+    // Tell mediasoup as well: pausing the producer stops RTP frames instead
+    // of relying on a silent/empty track stream (remote sees a paused mic).
+    for (final producer in _producers.values
+        .where((p) => p.source == 'microphone')
+        .toList()) {
+      try {
+        if (enabled) {
+          producer.resume();
+        } else {
+          producer.pause();
+        }
+      } catch (e) {
+        Logger.error(
+            'Error ${enabled ? "resuming" : "pausing"} microphone producer: $e');
+      }
+    }
   }
 
   Future<void> setVideoEnabled(bool enabled) async {
     for (final track in localStream?.getVideoTracks() ?? <MediaStreamTrack>[]) {
       track.enabled = enabled;
     }
+    // Pause/resume the webcam producer so the remote side gets mediasoup's
+    // paused state — toggling ONLY track.enabled leaves the producer live
+    // and some devices report the camera as stuck afterwards.
+    for (final producer in _producers.values
+        .where((p) => p.source == 'webcam')
+        .toList()) {
+      try {
+        if (enabled) {
+          producer.resume();
+        } else {
+          producer.pause();
+        }
+      } catch (e) {
+        Logger.error(
+            'Error ${enabled ? "resuming" : "pausing"} webcam producer: $e');
+      }
+    }
   }
 
   Future<void> switchCamera() async {
     for (final track in localStream?.getVideoTracks() ?? <MediaStreamTrack>[]) {
-      await Helper.switchCamera(track);
+      // Helper.switchCamera can hang on some devices (notably with the track
+      // disabled or a busy capture pipeline) — bound it so the caller's
+      // guard/timeout can recover the UI.
+      await Helper.switchCamera(track).timeout(const Duration(seconds: 8));
     }
   }
 
