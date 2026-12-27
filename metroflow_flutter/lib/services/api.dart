@@ -1886,6 +1886,22 @@ class ApiService {
     return await _dio.get('/meetings/code/$code');
   }
 
+  /// PUBLIC guest endpoints (no auth required) — the in-app counterpart of
+  /// the web guest join flow: validate a meeting link, then join with just a
+  /// display name. POST /meetings/guest/{code}/join returns
+  /// { meeting, guestToken, guestId, guestName, roomId, socketRoom, expiresAt,
+  /// calling } — the same media credentials the web room uses.
+  Future<Response> guestValidateMeeting(String code) async {
+    return await _dio.get('/meetings/guest/validate/$code');
+  }
+
+  Future<Response> guestJoinMeeting(String code, String name, {String? password}) async {
+    return await _dio.post('/meetings/guest/$code/join', data: {
+      'name': name,
+      if (password != null && password.isNotEmpty) 'password': password,
+    });
+  }
+
   Future<Response> createMeeting(Map<String, dynamic> data) async {
     return await _dio.post('/meetings', data: data);
   }

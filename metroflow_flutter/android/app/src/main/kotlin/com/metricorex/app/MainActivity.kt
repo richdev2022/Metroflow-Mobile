@@ -33,6 +33,15 @@ class MainActivity : FlutterFragmentActivity() {
     private val channelName = "metricorex/app_badge"
     private val audioChannelName = "metricorex/audio"
 
+    /// Meeting links must NEVER become Flutter's initial route. When the app
+    /// is cold-started by a VIEW intent (metricorex://meetings/CODE), Android
+    /// hands the raw URI to the engine as the launch route and GoRouter —
+    /// which has no route for that URI — crashed into
+    /// "GoException: no routes for location: metricorex://meetings/...".
+    /// Returning "/" pins the cold start to home; the app_links package
+    /// reads the intent itself and owns ALL deep-link navigation.
+    override fun getInitialRoute(): String? = "/"
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)

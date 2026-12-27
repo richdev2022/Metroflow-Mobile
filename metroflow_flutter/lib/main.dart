@@ -154,8 +154,20 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
           return;
         }
         final segments = List<String>.from(uri.pathSegments.where((s) => s.isNotEmpty));
-        final ctx = navigatorKey.currentContext;
-        if (ctx == null) return;
+        // Cold starts can resolve the link before the first frame builds the
+        // navigator — wait (bounded ~4s) for the context instead of dropping
+        // the link silently (the old `if (ctx == null) return;`).
+        BuildContext? ctx = navigatorKey.currentContext;
+        int tries = 0;
+        while (ctx == null && tries < 40) {
+          await Future.delayed(const Duration(milliseconds: 100));
+          ctx = navigatorKey.currentContext;
+          tries++;
+        }
+        if (ctx == null) {
+          Logger.error('App link dropped: navigator context never became ready');
+          return;
+        }
         // metricorex://meetings/<code> (also tolerate host forms)
         String? meetingCode;
         if (segments.length >= 2 && segments[0] == 'meetings') {
